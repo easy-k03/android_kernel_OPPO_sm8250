@@ -245,6 +245,28 @@ static int a6xx_hfi_get_fw_version(struct a6xx_gmu *gmu, u32 *version)
 		version, sizeof(*version));
 }
 
+static int a6xx_hfi_send_perf_table_v1(struct a6xx_gmu *gmu)
+{
+	struct a6xx_hfi_msg_perf_table_v1 msg = { 0 };
+	int i;
+
+	msg.num_gpu_levels = gmu->nr_gpu_freqs;
+	msg.num_gmu_levels = gmu->nr_gmu_freqs;
+
+	for (i = 0; i < gmu->nr_gpu_freqs; i++) {
+		msg.gx_votes[i].vote = gmu->gx_arc_votes[i];
+		msg.gx_votes[i].freq = gmu->gpu_freqs[i] / 1000;
+	}
+
+	for (i = 0; i < gmu->nr_gmu_freqs; i++) {
+		msg.cx_votes[i].vote = gmu->cx_arc_votes[i];
+		msg.cx_votes[i].freq = gmu->gmu_freqs[i] / 1000;
+	}
+
+	return a6xx_hfi_send_msg(gmu, HFI_H2F_MSG_PERF_TABLE, &msg, sizeof(msg),
+		NULL, 0);
+}
+
 static int a6xx_hfi_send_perf_table(struct a6xx_gmu *gmu)
 {
 	struct a6xx_hfi_msg_perf_table msg = { 0 };
@@ -255,6 +277,7 @@ static int a6xx_hfi_send_perf_table(struct a6xx_gmu *gmu)
 
 	for (i = 0; i < gmu->nr_gpu_freqs; i++) {
 		msg.gx_votes[i].vote = gmu->gx_arc_votes[i];
+		msg.gx_votes[i].acd = 0xffffffff;
 		msg.gx_votes[i].freq = gmu->gpu_freqs[i] / 1000;
 	}
 
@@ -326,19 +349,31 @@ int a6xx_hfi_start(struct a6xx_gmu *gmu, int boot_state)
 {
 	int ret;
 
-	ret = a6xx_hfi_send_gmu_init(gmu, boot_state);
-	if (ret)
-		return ret;
-
-	ret = a6xx_hfi_get_fw_version(gmu, NULL);
-	if (ret)
-		return ret;
-
 	/*
-	 * We have to get exchange version numbers per the sequence but at this
-	 * point th kernel driver doesn't need to know the exact version of
-	 * the GMU firmware
+	 * The older GMU wants its init and version handshake before the
+	 * tables, then a test message to mark the end. The A650 firmware
+	 * starts straight from the tables and expects a core-fw-start.
 	 */
+	if (gmu->legacy) {
+		ret = a6xx_hfi_send_gmu_init(gmu, boot_state);
+		if (ret)
+			return ret;
+
+		ret = a6xx_hfi_get_fw_version(gmu, NULL);
+		if (ret)
+			return ret;
+
+		ret = a6xx_hfi_send_perf_table_v1(gmu);
+		if (ret)
+			return ret;
+
+		ret = a6xx_hfi_send_bw_table(gmu);
+		if (ret)
+			return ret;
+
+		a6xx_hfi_send_test(gmu);
+		return 0;
+	}
 
 	ret = a6xx_hfi_send_perf_table(gmu);
 	if (ret)
@@ -348,13 +383,27 @@ int a6xx_hfi_start(struct a6xx_gmu *gmu, int boot_state)
 	if (ret)
 		return ret;
 
-	/*
-	 * Let the GMU know that there won't be any more HFI messages until next
-	 * boot
-	 */
-	a6xx_hfi_send_test(gmu);
+	ret = a6xx_hfi_send_msg(gmu, HFI_H2F_MSG_CORE_FW_START,
+		&(struct a6xx_hfi_msg_core_fw_start){ 0 },
+		sizeof(struct a6xx_hfi_msg_core_fw_start), NULL, 0);
+	if (ret)
+		return ret;
 
-	return 0;
+	return a6xx_hfi_send_msg(gmu, HFI_H2F_MSG_START,
+		&(struct a6xx_hfi_msg_start){ 0 },
+		sizeof(struct a6xx_hfi_msg_start), NULL, 0);
+}
+
+int a6xx_hfi_set_freq(struct a6xx_gmu *gmu, int index)
+{
+	struct a6xx_hfi_gx_bw_perf_vote_cmd msg = { 0 };
+
+	msg.ack_type = 1;
+	msg.freq = index;
+	msg.bw = 0;
+
+	return a6xx_hfi_send_msg(gmu, HFI_H2F_MSG_GX_BW_PERF_VOTE, &msg,
+		sizeof(msg), NULL, 0);
 }
 
 void a6xx_hfi_stop(struct a6xx_gmu *gmu)

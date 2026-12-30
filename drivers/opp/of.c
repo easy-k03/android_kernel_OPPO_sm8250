@@ -345,6 +345,8 @@ static int _opp_add_static_v2(struct opp_table *opp_table, struct device *dev,
 
 	new_opp->pstate = of_genpd_opp_to_performance_state(dev, np);
 
+	of_property_read_u32(np, "opp-level", &new_opp->level);
+
 	ret = opp_parse_supplies(new_opp, dev, opp_table);
 	if (ret)
 		goto free_opp;

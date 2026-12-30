@@ -62,6 +62,11 @@ struct a6xx_gmu {
 	struct a6xx_gmu_bo *hfi;
 	struct a6xx_gmu_bo *debug;
 
+	/* A650 keeps its firmware in memory instead of the GMU's own SRAM */
+	struct a6xx_gmu_bo *icache;
+	struct a6xx_gmu_bo *dummy;
+	bool legacy;
+
 	int nr_clocks;
 	struct clk_bulk_data *clocks;
 	struct clk *core_clk;
@@ -152,9 +157,16 @@ enum a6xx_gmu_oob_state {
 #define GMU_OOB_GPU_SET_ACK	24
 #define GMU_OOB_GPU_SET_CLEAR	24
 
+/* The A650 firmware uses a different set of request numbers */
+#define GMU_OOB_GPU_SET_REQUEST_NEW	30
+#define GMU_OOB_GPU_SET_ACK_NEW		31
+#define GMU_OOB_GPU_SET_CLEAR_NEW	31
+
 
 void a6xx_hfi_init(struct a6xx_gmu *gmu);
 int a6xx_hfi_start(struct a6xx_gmu *gmu, int boot_state);
+
+int a6xx_hfi_set_freq(struct a6xx_gmu *gmu, int index);
 void a6xx_hfi_stop(struct a6xx_gmu *gmu);
 
 void a6xx_hfi_task(unsigned long data);

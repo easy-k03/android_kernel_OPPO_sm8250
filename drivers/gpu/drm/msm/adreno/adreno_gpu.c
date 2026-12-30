@@ -248,11 +248,15 @@ int adreno_hw_init(struct msm_gpu *gpu)
 	return 0;
 }
 
-/* Use this helper to read rptr, since a430 doesn't update rptr in memory */
+/*
+ * a430 never writes its read pointer into memory, and a650 writes it into a
+ * dedicated shadow buffer rather than memptrs, so both are read straight from
+ * the register.
+ */
 static uint32_t get_rptr(struct adreno_gpu *adreno_gpu,
 		struct msm_ringbuffer *ring)
 {
-	if (adreno_is_a430(adreno_gpu))
+	if (adreno_is_a430(adreno_gpu) || adreno_is_a650(adreno_gpu))
 		return ring->memptrs->rptr = adreno_gpu_read(
 			adreno_gpu, REG_ADRENO_CP_RB_RPTR);
 	else

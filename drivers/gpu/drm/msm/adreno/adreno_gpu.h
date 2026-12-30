@@ -62,6 +62,13 @@ enum adreno_quirks {
 	ADRENO_QUIRK_FAULT_DETECT_MASK = 2,
 };
 
+struct adreno_reglist {
+	u32 offset;
+	u32 value;
+};
+
+extern const struct adreno_reglist a650_hwcg[];
+
 struct adreno_rev {
 	uint8_t  core;
 	uint8_t  major;
@@ -87,6 +94,7 @@ struct adreno_info {
 	struct msm_gpu *(*init)(struct drm_device *dev);
 	const char *zapfw;
 	u32 inactive_period;
+	const struct adreno_reglist *hwcg;
 };
 
 const struct adreno_info *adreno_info(struct adreno_rev rev);
@@ -204,6 +212,16 @@ static inline int adreno_is_a430(struct adreno_gpu *gpu)
 static inline int adreno_is_a530(struct adreno_gpu *gpu)
 {
 	return gpu->revn == 530;
+}
+
+static inline int adreno_is_a630(struct adreno_gpu *gpu)
+{
+	return gpu->revn == 630;
+}
+
+static inline int adreno_is_a650(struct adreno_gpu *gpu)
+{
+	return gpu->revn == 650;
 }
 
 int adreno_get_param(struct msm_gpu *gpu, uint32_t param, uint64_t *value);

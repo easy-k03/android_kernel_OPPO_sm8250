@@ -18,6 +18,9 @@ struct a6xx_gpu {
 	struct drm_gem_object *sqe_bo;
 	uint64_t sqe_iova;
 
+	struct drm_gem_object *shadow_bo;
+	uint64_t shadow_iova;
+
 	struct msm_ringbuffer *cur_ring;
 
 	struct a6xx_gmu gmu;

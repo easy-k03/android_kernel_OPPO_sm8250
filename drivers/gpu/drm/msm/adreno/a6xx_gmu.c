@@ -67,6 +67,9 @@ static bool a6xx_gmu_gx_is_on(struct a6xx_gmu *gmu)
 
 static int a6xx_gmu_set_freq(struct a6xx_gmu *gmu, int index)
 {
+	if (!gmu->legacy)
+		return a6xx_hfi_set_freq(gmu, index);
+
 	gmu_write(gmu, REG_A6XX_GMU_DCVS_ACK_OPTION, 0);
 
 	gmu_write(gmu, REG_A6XX_GMU_DCVS_PERF_SETTING,
@@ -168,8 +171,13 @@ int a6xx_gmu_set_oob(struct a6xx_gmu *gmu, enum a6xx_gmu_oob_state state)
 
 	switch (state) {
 	case GMU_OOB_GPU_SET:
-		request = GMU_OOB_GPU_SET_REQUEST;
-		ack = GMU_OOB_GPU_SET_ACK;
+		if (gmu->legacy) {
+			request = GMU_OOB_GPU_SET_REQUEST;
+			ack = GMU_OOB_GPU_SET_ACK;
+		} else {
+			request = GMU_OOB_GPU_SET_REQUEST_NEW;
+			ack = GMU_OOB_GPU_SET_ACK_NEW;
+		}
 		name = "GPU_SET";
 		break;
 	case GMU_OOB_BOOT_SLUMBER:
@@ -208,6 +216,13 @@ int a6xx_gmu_set_oob(struct a6xx_gmu *gmu, enum a6xx_gmu_oob_state state)
 /* Clear a pending OOB state in the GMU */
 void a6xx_gmu_clear_oob(struct a6xx_gmu *gmu, enum a6xx_gmu_oob_state state)
 {
+	if (!gmu->legacy) {
+		WARN_ON(state != GMU_OOB_GPU_SET);
+		gmu_write(gmu, REG_A6XX_GMU_HOST2GMU_INTR_SET,
+			1 << GMU_OOB_GPU_SET_CLEAR_NEW);
+		return;
+	}
+
 	switch (state) {
 	case GMU_OOB_GPU_SET:
 		gmu_write(gmu, REG_A6XX_GMU_HOST2GMU_INTR_SET,
@@ -227,6 +242,10 @@ void a6xx_gmu_clear_oob(struct a6xx_gmu *gmu, enum a6xx_gmu_oob_state state)
 /* Enable CPU control of SPTP power power collapse */
 static int a6xx_sptprac_enable(struct a6xx_gmu *gmu)
 {
+	/* The A650 firmware handles this itself */
+	if (!gmu->legacy)
+		return 0;
+
 	int ret;
 	u32 val;
 
@@ -246,6 +265,9 @@ static int a6xx_sptprac_enable(struct a6xx_gmu *gmu)
 /* Disable CPU control of SPTP power power collapse */
 static void a6xx_sptprac_disable(struct a6xx_gmu *gmu)
 {
+	if (!gmu->legacy)
+		return;
+
 	u32 val;
 	int ret;
 
@@ -291,6 +313,12 @@ static int a6xx_gmu_notify_slumber(struct a6xx_gmu *gmu)
 	/* Disable SPTP_PC if the CPU is responsible for it */
 	if (gmu->idle_level < GMU_IDLE_STATE_SPTP)
 		a6xx_sptprac_disable(gmu);
+
+	/* The A650 firmware is told to sleep over HFI, not a register */
+	if (!gmu->legacy)
+		return a6xx_hfi_send_msg(gmu, HFI_H2F_MSG_PREPARE_SLUMBER,
+			&(struct a6xx_hfi_prep_slumber_cmd){ 0 },
+			sizeof(struct a6xx_hfi_prep_slumber_cmd), NULL, 0);
 
 	/* Tell the GMU to get ready to slumber */
 	gmu_write(gmu, REG_A6XX_GMU_BOOT_SLUMBER_OPTION, 1);
@@ -360,6 +388,10 @@ static void a6xx_rpmh_stop(struct a6xx_gmu *gmu)
 
 static void a6xx_gmu_rpmh_init(struct a6xx_gmu *gmu)
 {
+	struct a6xx_gpu *a6xx_gpu = container_of(gmu, struct a6xx_gpu, gmu);
+	struct adreno_gpu *adreno_gpu = &a6xx_gpu->base;
+	bool a650 = adreno_is_a650(adreno_gpu);
+
 	/* Disable SDE clock gating */
 	gmu_write(gmu, REG_A6XX_GPU_RSCC_RSC_STATUS0_DRV0, BIT(24));
 
@@ -377,11 +409,19 @@ static void a6xx_gmu_rpmh_init(struct a6xx_gmu *gmu)
 	gmu_write(gmu, REG_A6XX_RSCC_PDC_MATCH_VALUE_HI, 0x4514);
 
 	/* Load RSC sequencer uCode for sleep and wakeup */
-	gmu_write(gmu, REG_A6XX_RSCC_SEQ_MEM_0_DRV0, 0xa7a506a0);
-	gmu_write(gmu, REG_A6XX_RSCC_SEQ_MEM_0_DRV0 + 1, 0xa1e6a6e7);
-	gmu_write(gmu, REG_A6XX_RSCC_SEQ_MEM_0_DRV0 + 2, 0xa2e081e1);
-	gmu_write(gmu, REG_A6XX_RSCC_SEQ_MEM_0_DRV0 + 3, 0xe9a982e2);
-	gmu_write(gmu, REG_A6XX_RSCC_SEQ_MEM_0_DRV0 + 4, 0x0020e8a8);
+	if (a650) {
+		gmu_write(gmu, REG_A6XX_RSCC_SEQ_MEM_0_DRV0, 0xeaaae5a0);
+		gmu_write(gmu, REG_A6XX_RSCC_SEQ_MEM_0_DRV0 + 1, 0xe1a1ebab);
+		gmu_write(gmu, REG_A6XX_RSCC_SEQ_MEM_0_DRV0 + 2, 0xa2e0a581);
+		gmu_write(gmu, REG_A6XX_RSCC_SEQ_MEM_0_DRV0 + 3, 0xecac82e2);
+		gmu_write(gmu, REG_A6XX_RSCC_SEQ_MEM_0_DRV0 + 4, 0x0020edad);
+	} else {
+		gmu_write(gmu, REG_A6XX_RSCC_SEQ_MEM_0_DRV0, 0xa7a506a0);
+		gmu_write(gmu, REG_A6XX_RSCC_SEQ_MEM_0_DRV0 + 1, 0xa1e6a6e7);
+		gmu_write(gmu, REG_A6XX_RSCC_SEQ_MEM_0_DRV0 + 2, 0xa2e081e1);
+		gmu_write(gmu, REG_A6XX_RSCC_SEQ_MEM_0_DRV0 + 3, 0xe9a982e2);
+		gmu_write(gmu, REG_A6XX_RSCC_SEQ_MEM_0_DRV0 + 4, 0x0020e8a8);
+	}
 
 	/* Load PDC sequencer uCode for power up and power down sequence */
 	pdc_write(gmu, REG_A6XX_PDC_GPU_SEQ_MEM_0, 0xfebea1e1);
@@ -401,7 +441,8 @@ static void a6xx_gmu_rpmh_init(struct a6xx_gmu *gmu)
 	pdc_write(gmu, REG_A6XX_PDC_GPU_TCS1_CMD0_ADDR + 4, 0x30000);
 	pdc_write(gmu, REG_A6XX_PDC_GPU_TCS1_CMD0_DATA + 4, 0x0);
 	pdc_write(gmu, REG_A6XX_PDC_GPU_TCS1_CMD0_MSGID + 8, 0x10108);
-	pdc_write(gmu, REG_A6XX_PDC_GPU_TCS1_CMD0_ADDR + 8, 0x30080);
+	pdc_write(gmu, REG_A6XX_PDC_GPU_TCS1_CMD0_ADDR + 8,
+		a650 ? 0x300a0 : 0x30080);
 	pdc_write(gmu, REG_A6XX_PDC_GPU_TCS1_CMD0_DATA + 8, 0x0);
 	pdc_write(gmu, REG_A6XX_PDC_GPU_TCS3_CMD_ENABLE_BANK, 7);
 	pdc_write(gmu, REG_A6XX_PDC_GPU_TCS3_CMD_WAIT_FOR_CMPL_BANK, 0);
@@ -411,9 +452,10 @@ static void a6xx_gmu_rpmh_init(struct a6xx_gmu *gmu)
 	pdc_write(gmu, REG_A6XX_PDC_GPU_TCS3_CMD0_DATA, 2);
 	pdc_write(gmu, REG_A6XX_PDC_GPU_TCS3_CMD0_MSGID + 4, 0x10108);
 	pdc_write(gmu, REG_A6XX_PDC_GPU_TCS3_CMD0_ADDR + 4, 0x30000);
-	pdc_write(gmu, REG_A6XX_PDC_GPU_TCS3_CMD0_DATA + 4, 0x3);
+	pdc_write(gmu, REG_A6XX_PDC_GPU_TCS3_CMD0_DATA + 4, a650 ? 0x2 : 0x3);
 	pdc_write(gmu, REG_A6XX_PDC_GPU_TCS3_CMD0_MSGID + 8, 0x10108);
-	pdc_write(gmu, REG_A6XX_PDC_GPU_TCS3_CMD0_ADDR + 8, 0x30080);
+	pdc_write(gmu, REG_A6XX_PDC_GPU_TCS3_CMD0_ADDR + 8,
+		a650 ? 0x300a0 : 0x30080);
 	pdc_write(gmu, REG_A6XX_PDC_GPU_TCS3_CMD0_DATA + 8, 0x3);
 
 	/* Setup GPU PDC */
@@ -466,14 +508,95 @@ static void a6xx_gmu_power_config(struct a6xx_gmu *gmu)
 		A6XX_GMU_RPMH_CTRL_GFX_VOTE_ENABLE);
 }
 
+struct a6xx_fw_block {
+	u32 addr;
+	u32 size;
+	u32 type;
+	u32 value;
+	u32 data[];
+};
+
+static bool a6xx_fw_block_mem(struct a6xx_gmu_bo *bo,
+		const struct a6xx_fw_block *blk)
+{
+	if (IS_ERR_OR_NULL(bo))
+		return false;
+
+	if (blk->addr < bo->iova || blk->addr >= bo->iova + bo->size)
+		return false;
+
+	memcpy(bo->virt + (blk->addr - bo->iova), blk->data, blk->size);
+	return true;
+}
+
+/*
+ * A650 firmware is a sequence of blocks, each headed by an address and a
+ * size. Blocks aimed at the GMU's own memory are written through the
+ * register window; the rest land in the instruction cache.
+ */
+static int a6xx_gmu_fw_load(struct a6xx_gmu *gmu)
+{
+	struct a6xx_gpu *a6xx_gpu = container_of(gmu, struct a6xx_gpu, gmu);
+	struct adreno_gpu *adreno_gpu = &a6xx_gpu->base;
+	const struct firmware *fw = adreno_gpu->fw[ADRENO_FW_GMU];
+	const struct a6xx_fw_block *blk;
+	u32 itcm_base = 0x00000000;
+	u32 dtcm_base = adreno_is_a650(adreno_gpu) ? 0x10004000 : 0x00040000;
+
+	if (gmu->legacy) {
+		u32 *image = (u32 *) fw->data;
+		int i;
+
+		if (fw->size > SZ_32K) {
+			dev_err(gmu->dev,
+				"GMU firmware is bigger than the available region\n");
+			return -EINVAL;
+		}
+
+		for (i = 0; i < fw->size >> 2; i++)
+			gmu_write(gmu, REG_A6XX_GMU_CM3_ITCM_START + i,
+				image[i]);
+
+		return 0;
+	}
+
+	for (blk = (const struct a6xx_fw_block *) fw->data;
+	     (const u8 *) blk < fw->data + fw->size;
+	     blk = (const struct a6xx_fw_block *) &blk->data[blk->size >> 2]) {
+		if (!blk->size)
+			continue;
+
+		if (blk->addr >= itcm_base && blk->addr < itcm_base + SZ_16K)
+			gmu_write(gmu,
+				REG_A6XX_GMU_CM3_ITCM_START +
+					((blk->addr - itcm_base) >> 2),
+				blk->data[0]);
+		else if (blk->addr >= dtcm_base &&
+			 blk->addr < dtcm_base + SZ_16K)
+			gmu_write(gmu,
+				REG_A6XX_GMU_CM3_DTCM_START +
+					((blk->addr - dtcm_base) >> 2),
+				blk->data[0]);
+		else if (!a6xx_fw_block_mem(gmu->icache, blk) &&
+			 !a6xx_fw_block_mem(gmu->dummy, blk))
+			dev_err(gmu->dev,
+				"failed to match fw block (addr=%.8x size=%d)\n",
+				blk->addr, blk->size);
+	}
+
+	return 0;
+}
+
 static int a6xx_gmu_fw_start(struct a6xx_gmu *gmu, unsigned int state)
 {
 	static bool rpmh_init;
 	struct a6xx_gpu *a6xx_gpu = container_of(gmu, struct a6xx_gpu, gmu);
 	struct adreno_gpu *adreno_gpu = &a6xx_gpu->base;
-	int i, ret;
+	int ret;
 	u32 chipid;
-	u32 *image;
+
+	if (adreno_is_a650(adreno_gpu))
+		gmu_write(gmu, REG_A6XX_GPU_GMU_CX_GMU_CX_FAL_INTF, 1);
 
 	if (state == GMU_WARM_BOOT) {
 		ret = a6xx_rpmh_start(gmu);
@@ -483,13 +606,6 @@ static int a6xx_gmu_fw_start(struct a6xx_gmu *gmu, unsigned int state)
 		if (WARN(!adreno_gpu->fw[ADRENO_FW_GMU],
 			"GMU firmware is not loaded\n"))
 			return -ENOENT;
-
-		/* Sanity check the size of the firmware that was loaded */
-		if (adreno_gpu->fw[ADRENO_FW_GMU]->size > 0x8000) {
-			dev_err(gmu->dev,
-				"GMU firmware is bigger than the available region\n");
-			return -EINVAL;
-		}
 
 		/* Turn on register retention */
 		gmu_write(gmu, REG_A6XX_GMU_GENERAL_7, 1);
@@ -504,11 +620,9 @@ static int a6xx_gmu_fw_start(struct a6xx_gmu *gmu, unsigned int state)
 				return ret;
 		}
 
-		image = (u32 *) adreno_gpu->fw[ADRENO_FW_GMU]->data;
-
-		for (i = 0; i < adreno_gpu->fw[ADRENO_FW_GMU]->size >> 2; i++)
-			gmu_write(gmu, REG_A6XX_GMU_CM3_ITCM_START + i,
-				image[i]);
+		ret = a6xx_gmu_fw_load(gmu);
+		if (ret)
+			return ret;
 	}
 
 	gmu_write(gmu, REG_A6XX_GMU_CM3_FW_INIT_RESULT, 0);
@@ -535,9 +649,15 @@ static int a6xx_gmu_fw_start(struct a6xx_gmu *gmu, unsigned int state)
 	if (ret)
 		return ret;
 
-	ret = a6xx_gmu_gfx_rail_on(gmu);
-	if (ret)
-		return ret;
+	/*
+	 * The A650 firmware brings the GPU rail up itself. The older parts
+	 * wait for the driver to do it.
+	 */
+	if (gmu->legacy) {
+		ret = a6xx_gmu_gfx_rail_on(gmu);
+		if (ret)
+			return ret;
+	}
 
 	/* Enable SPTP_PC if the CPU is responsible for it */
 	if (gmu->idle_level < GMU_IDLE_STATE_SPTP) {
@@ -668,6 +788,13 @@ int a6xx_gmu_resume(struct a6xx_gpu *a6xx_gpu)
 	status = gmu_read(gmu, REG_A6XX_GMU_GENERAL_7) == 1 ?
 		GMU_WARM_BOOT : GMU_COLD_BOOT;
 
+	/*
+	 * A warm boot leaves the instruction cache empty, and the A650 firmware
+	 * lives there, so it has to be loaded from scratch every time.
+	 */
+	if (!gmu->legacy)
+		status = GMU_COLD_BOOT;
+
 	ret = a6xx_gmu_fw_start(gmu, status);
 	if (ret)
 		goto out;
@@ -775,8 +902,12 @@ static void a6xx_gmu_memory_free(struct a6xx_gmu *gmu, struct a6xx_gmu_bo *bo)
 	kfree(bo);
 }
 
+/*
+ * iova is the address the GMU sees. Pass 0 to take the next free address in
+ * the uncached region; the A650 instruction cache needs a fixed address.
+ */
 static struct a6xx_gmu_bo *a6xx_gmu_memory_alloc(struct a6xx_gmu *gmu,
-		size_t size)
+		size_t size, u64 iova)
 {
 	struct a6xx_gmu_bo *bo;
 	int ret, count, i;
@@ -801,7 +932,7 @@ static struct a6xx_gmu_bo *a6xx_gmu_memory_alloc(struct a6xx_gmu *gmu,
 			goto err;
 	}
 
-	bo->iova = gmu->uncached_iova_base;
+	bo->iova = iova ? iova : gmu->uncached_iova_base;
 
 	for (i = 0; i < count; i++) {
 		ret = iommu_map(gmu->domain,
@@ -827,7 +958,8 @@ static struct a6xx_gmu_bo *a6xx_gmu_memory_alloc(struct a6xx_gmu *gmu,
 		goto err;
 
 	/* Align future IOVA addresses on 1MB boundaries */
-	gmu->uncached_iova_base += ALIGN(size, SZ_1M);
+	if (!iova)
+		gmu->uncached_iova_base += ALIGN(size, SZ_1M);
 
 	return bo;
 
@@ -1048,8 +1180,17 @@ static int a6xx_gmu_pwrlevels_probe(struct a6xx_gmu *gmu)
 	 */
 	ret = dev_pm_opp_of_add_table(gmu->dev);
 	if (ret) {
-		dev_err(gmu->dev, "Unable to set the OPP table for the GMU\n");
-		return ret;
+		/*
+		 * The kgsl device tree doesn't describe GMU frequencies. The
+		 * clock is pinned at 200 MHz for boot, so report that one level.
+		 */
+		dev_pm_opp_remove_all_dynamic(gmu->dev);
+		ret = dev_pm_opp_add(gmu->dev, 200000000, 0);
+		if (ret) {
+			dev_err(gmu->dev,
+				"Unable to set the OPP table for the GMU\n");
+			return ret;
+		}
 	}
 
 	gmu->nr_gmu_freqs = a6xx_gmu_build_freq_table(gmu->dev,
@@ -1077,16 +1218,28 @@ static int a6xx_gmu_clocks_probe(struct a6xx_gmu *gmu)
 
 	gmu->core_clk = msm_clk_bulk_get_clock(gmu->clocks,
 		gmu->nr_clocks, "gmu");
+	if (!gmu->core_clk)
+		gmu->core_clk = msm_clk_bulk_get_clock(gmu->clocks,
+			gmu->nr_clocks, "gmu_clk");
 
 	return 0;
 }
 
+/*
+ * The upstream binding calls the regions "gmu" and "gmu_pdc". The kgsl device
+ * tree this port runs on calls them "kgsl_gmu_reg" and "kgsl_gmu_pdc_cfg", so
+ * accept either.
+ */
 static void __iomem *a6xx_gmu_get_mmio(struct platform_device *pdev,
-		const char *name)
+		const char *name, const char *fallback)
 {
 	void __iomem *ret;
 	struct resource *res = platform_get_resource_byname(pdev,
 			IORESOURCE_MEM, name);
+
+	if (!res && fallback)
+		res = platform_get_resource_byname(pdev, IORESOURCE_MEM,
+			fallback);
 
 	if (!res) {
 		dev_err(&pdev->dev, "Unable to find the %s registers\n", name);
@@ -1103,11 +1256,13 @@ static void __iomem *a6xx_gmu_get_mmio(struct platform_device *pdev,
 }
 
 static int a6xx_gmu_get_irq(struct a6xx_gmu *gmu, struct platform_device *pdev,
-		const char *name, irq_handler_t handler)
+		const char *name, const char *fallback, irq_handler_t handler)
 {
 	int irq, ret;
 
 	irq = platform_get_irq_byname(pdev, name);
+	if (irq < 0 && fallback)
+		irq = platform_get_irq_byname(pdev, fallback);
 
 	ret = devm_request_irq(&pdev->dev, irq, handler, IRQF_TRIGGER_HIGH,
 		name, gmu);
@@ -1133,6 +1288,9 @@ void a6xx_gmu_remove(struct a6xx_gpu *a6xx_gpu)
 
 	a6xx_gmu_irq_disable(gmu);
 	a6xx_gmu_memory_free(gmu, gmu->hfi);
+	a6xx_gmu_memory_free(gmu, gmu->debug);
+	a6xx_gmu_memory_free(gmu, gmu->icache);
+	a6xx_gmu_memory_free(gmu, gmu->dummy);
 
 	iommu_detach_device(gmu->domain, gmu->dev);
 
@@ -1168,28 +1326,47 @@ int a6xx_gmu_probe(struct a6xx_gpu *a6xx_gpu, struct device_node *node)
 	if (ret)
 		return ret;
 
-	/* Allocate memory for for the HFI queues */
-	gmu->hfi = a6xx_gmu_memory_alloc(gmu, SZ_16K);
+	/*
+	 * A650 keeps the GMU firmware in a large instruction cache at a fixed
+	 * address. The older parts load the firmware straight into the GMU's
+	 * own memory, so they only need the debug region.
+	 */
+	if (adreno_is_a650(&a6xx_gpu->base)) {
+		gmu->dummy = a6xx_gmu_memory_alloc(gmu, SZ_4K, 0x60000000);
+		if (IS_ERR(gmu->dummy))
+			goto err;
+
+		gmu->icache = a6xx_gmu_memory_alloc(gmu,
+			SZ_16M - SZ_16K, 0x04000);
+		if (IS_ERR(gmu->icache))
+			goto err;
+	} else {
+		gmu->legacy = true;
+
+		gmu->debug = a6xx_gmu_memory_alloc(gmu, SZ_16K, 0);
+		if (IS_ERR(gmu->debug))
+			goto err;
+	}
+
+	/* Allocate memory for the HFI queues */
+	gmu->hfi = a6xx_gmu_memory_alloc(gmu, SZ_16K, 0);
 	if (IS_ERR(gmu->hfi))
 		goto err;
 
-	/* Allocate memory for the GMU debug region */
-	gmu->debug = a6xx_gmu_memory_alloc(gmu, SZ_16K);
-	if (IS_ERR(gmu->debug))
-		goto err;
-
 	/* Map the GMU registers */
-	gmu->mmio = a6xx_gmu_get_mmio(pdev, "gmu");
+	gmu->mmio = a6xx_gmu_get_mmio(pdev, "gmu", "kgsl_gmu_reg");
 
 	/* Map the GPU power domain controller registers */
-	gmu->pdc_mmio = a6xx_gmu_get_mmio(pdev, "gmu_pdc");
+	gmu->pdc_mmio = a6xx_gmu_get_mmio(pdev, "gmu_pdc", "kgsl_gmu_pdc_cfg");
 
 	if (IS_ERR(gmu->mmio) || IS_ERR(gmu->pdc_mmio))
 		goto err;
 
 	/* Get the HFI and GMU interrupts */
-	gmu->hfi_irq = a6xx_gmu_get_irq(gmu, pdev, "hfi", a6xx_hfi_irq);
-	gmu->gmu_irq = a6xx_gmu_get_irq(gmu, pdev, "gmu", a6xx_gmu_irq);
+	gmu->hfi_irq = a6xx_gmu_get_irq(gmu, pdev, "hfi", "kgsl_hfi_irq",
+		a6xx_hfi_irq);
+	gmu->gmu_irq = a6xx_gmu_get_irq(gmu, pdev, "gmu", "kgsl_gmu_irq",
+		a6xx_gmu_irq);
 
 	if (gmu->hfi_irq < 0 || gmu->gmu_irq < 0)
 		goto err;
