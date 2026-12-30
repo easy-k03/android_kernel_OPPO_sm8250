@@ -1094,15 +1094,14 @@ static void _sde_kms_release_splash_resource(struct sde_kms *sde_kms,
 	 * crtc and encoder paths bail out while the bootloader is still
 	 * scanning out. Releasing the splash here would clear
 	 * cont_splash_enabled and let the very next commit (the console
-	 * blank) power the panel down. Only release once a commit has
-	 * actually kicked off, which is the userspace handoff.
+	 * blank) power the panel down.
+	 *
+	 * Only a userspace commit carries a flip-completion event, and
+	 * drm_event_reserve_init() stamps file_priv on it. The kernel's own
+	 * commits (fbcon) leave it NULL, so this is the handoff.
 	 */
-	{
-		struct sde_crtc *sde_crtc = to_sde_crtc(crtc);
-
-		if (!sde_crtc->play_count)
-			return;
-	}
+	if (!crtc->state->event || !crtc->state->event->base.file_priv)
+		return;
 
 	SDE_EVT32(DRMID(crtc), crtc->state->active,
 			sde_kms->splash_data.num_splash_displays);
