@@ -196,6 +196,17 @@ static void dsi_bridge_pre_enable(struct drm_bridge *bridge)
 		return;
 	}
 
+	/*
+	 * The bootloader is still scanning out. set_mode and prepare below
+	 * resend panel-on commands and reprogram the DSI host, which kills
+	 * the splash frame. The handoff commit runs this once
+	 * is_cont_splash_enabled is cleared.
+	 */
+	if (c_bridge->display->is_cont_splash_enabled) {
+		DSI_DEBUG("[%d] skip pre_enable, cont splash\n", c_bridge->id);
+		return;
+	}
+
 	if (bridge->encoder->crtc->state->active_changed)
 		atomic_set(&c_bridge->display->panel->esd_recovery_pending, 0);
 
@@ -250,6 +261,16 @@ static void dsi_bridge_enable(struct drm_bridge *bridge)
 		DSI_ERR("Invalid params\n");
 		return;
 	}
+
+	/*
+	 * post_enable sends the panel-on sequence the bootloader already
+	 * sent. Skip it while the splash frame is still on the panel.
+	 */
+	if (c_bridge->display && c_bridge->display->is_cont_splash_enabled) {
+		DSI_DEBUG("[%d] skip enable, cont splash\n", c_bridge->id);
+		return;
+	}
+
 	#ifdef OPLUS_BUG_STABILITY
 	if (c_bridge->display->panel->nt36523w_ktz8866) {
 		if (c_bridge->display->panel->panel_initialized) {
@@ -299,6 +320,19 @@ static void dsi_bridge_disable(struct drm_bridge *bridge)
 		return;
 	}
 	display = c_bridge->display;
+
+	/*
+	 * pre_disable below is a no-op during continuous splash, but the
+	 * backlight blank in sde_connector_helper_bridge_disable is not.
+	 * Dropping the backlight while the bootloader scanout is up is the
+	 * same black screen as cutting the panel rails.
+	 */
+	if (display && display->is_cont_splash_enabled) {
+		DSI_DEBUG("[%d] cont splash enabled, skip bridge disable\n",
+				c_bridge->id);
+		return;
+	}
+
 	private_flags =
 		bridge->encoder->crtc->state->adjusted_mode.private_flags;
 

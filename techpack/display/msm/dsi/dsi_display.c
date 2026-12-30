@@ -7825,6 +7825,17 @@ int dsi_display_prepare(struct dsi_display *display)
 		return -EINVAL;
 	}
 
+	/*
+	 * The bootloader already prepared the host and is scanning out.
+	 * ctrl_isr_configure and the clk/phy setup below reprogram the DSI
+	 * host mid-frame. The handoff commit runs this once
+	 * is_cont_splash_enabled is cleared.
+	 */
+	if (display->is_cont_splash_enabled) {
+		DSI_DEBUG("skip prepare, cont splash\n");
+		return 0;
+	}
+
 	SDE_EVT32(SDE_EVTLOG_FUNC_ENTRY);
 	mutex_lock(&display->display_lock);
 
@@ -8459,6 +8470,15 @@ int dsi_display_post_enable(struct dsi_display *display)
 		return -EINVAL;
 	}
 
+	/*
+	 * panel_post_enable resends the panel-on sequence the bootloader
+	 * already sent. Skip it while the splash frame is still up.
+	 */
+	if (display->is_cont_splash_enabled) {
+		DSI_DEBUG("skip post_enable, cont splash\n");
+		return 0;
+	}
+
 	mutex_lock(&display->display_lock);
 
 	if (display->panel->cur_mode->dsi_mode_flags & DSI_MODE_FLAG_POMS) {
@@ -8512,6 +8532,19 @@ int dsi_display_pre_disable(struct dsi_display *display)
 	if (!display) {
 		DSI_ERR("Invalid params\n");
 		return -EINVAL;
+	}
+
+	/*
+	 * Continuous splash hands the bootloader scanout to the first real
+	 * modeset. The disable path has no splash guard, so a kernel console
+	 * (CONFIG_VT + fbcon) blanking the fb before userspace takes over
+	 * would power the panel down mid-scanout and bootloop. Skip the
+	 * whole shutdown and let dsi_display_enable() do the handoff.
+	 */
+	if (display->is_cont_splash_enabled) {
+		DSI_DEBUG("[%s] cont splash enabled, skip pre disable\n",
+				display->name);
+		return 0;
 	}
 
 	mutex_lock(&display->display_lock);
@@ -8583,6 +8616,15 @@ int dsi_display_disable(struct dsi_display *display)
 	}
 
 	SDE_EVT32(SDE_EVTLOG_FUNC_ENTRY);
+
+	/* See dsi_display_pre_disable(): never tear the panel down while the
+	 * bootloader continuous splash scanout is still running.
+	 */
+	if (display->is_cont_splash_enabled) {
+		DSI_DEBUG("[%s] cont splash enabled, skip disable\n",
+				display->name);
+		return 0;
+	}
 
 	mutex_lock(&display->display_lock);
 
@@ -8716,6 +8758,16 @@ int dsi_display_unprepare(struct dsi_display *display)
 	}
 
 	SDE_EVT32(SDE_EVTLOG_FUNC_ENTRY);
+
+	/* See dsi_display_pre_disable(): dsi_panel_post_unprepare() drops the
+	 * panel regulators and reset gpio, which kills the splash scanout.
+	 */
+	if (display->is_cont_splash_enabled) {
+		DSI_DEBUG("[%s] cont splash enabled, skip unprepare\n",
+				display->name);
+		return 0;
+	}
+
 	mutex_lock(&display->display_lock);
 
 	rc = dsi_display_wake_up(display);

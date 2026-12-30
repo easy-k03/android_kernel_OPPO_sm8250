@@ -3273,6 +3273,31 @@ static int sde_plane_sspp_atomic_update(struct drm_plane *plane,
 		return -EINVAL;
 	}
 
+	/*
+	 * The bootloader is still scanning out through this SSPP. set_scanout
+	 * and update_properties below retarget the pipe at the fbcon buffer,
+	 * which drops the splash frame. The handoff commit reprograms it.
+	 */
+	{
+		struct sde_kms *sde_kms = _sde_plane_get_kms(plane);
+		struct sde_splash_display *splash_display;
+		int i;
+
+		if (sde_kms) {
+			for (i = 0; i < MAX_DSI_DISPLAYS; i++) {
+				splash_display =
+					&sde_kms->splash_data.splash_display[i];
+				if (splash_display->cont_splash_enabled &&
+					splash_display->encoder &&
+					crtc == splash_display->encoder->crtc) {
+					SDE_DEBUG_PLANE(psde,
+						"skip sspp update, cont splash\n");
+					return 0;
+				}
+			}
+		}
+	}
+
 	SDE_DEBUG(
 		"plane%d sspp:%dx%d/%4.4s/%llx/%dx%d+%d+%d/%x crtc:%dx%d+%d+%d\n",
 			plane->base.id,

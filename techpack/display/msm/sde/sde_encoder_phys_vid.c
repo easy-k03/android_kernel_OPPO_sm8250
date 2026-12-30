@@ -1043,6 +1043,17 @@ static void sde_encoder_phys_vid_disable(struct sde_encoder_phys *phys_enc)
 		return;
 	}
 
+	/*
+	 * enable_timing(0) below stops the interface the bootloader is still
+	 * scanning out on. A kernel console modeset during continuous splash
+	 * must not do that; the handoff happens on the next real enable.
+	 */
+	if (phys_enc->cont_splash_enabled) {
+		SDE_DEBUG_VIDENC(vid_enc,
+			"skipping disable since cont splash is enabled\n");
+		return;
+	}
+
 	SDE_DEBUG_VIDENC(vid_enc, "\n");
 
 	if (WARN_ON(!phys_enc->hw_intf->ops.enable_timing))

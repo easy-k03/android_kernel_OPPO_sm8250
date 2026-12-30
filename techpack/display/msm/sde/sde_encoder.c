@@ -3037,6 +3037,17 @@ static void sde_encoder_virt_mode_set(struct drm_encoder *drm_enc,
 	sde_enc = to_sde_encoder_virt(drm_enc);
 	SDE_DEBUG_ENC(sde_enc, "\n");
 
+	/*
+	 * The bootloader already programmed the mode and is scanning out.
+	 * mode_set releases and re-reserves the RM blocks and reprograms the
+	 * intf, which tears down the splash frame. The handoff commit runs
+	 * this once cont_splash_enabled is cleared.
+	 */
+	if (sde_encoder_in_cont_splash(drm_enc)) {
+		SDE_DEBUG_ENC(sde_enc, "skip mode_set, cont splash\n");
+		return;
+	}
+
 	if (sde_encoder_check_curr_mode(drm_enc, MSM_DISPLAY_CMD_MODE))
 		is_cmd_mode = true;
 
@@ -3500,6 +3511,17 @@ static void sde_encoder_virt_enable(struct drm_encoder *drm_enc)
 		return;
 	}
 
+	/*
+	 * The bootloader is still scanning out. The resource vote and
+	 * phys->ops.enable below reprogram the intf the splash frame is
+	 * using. The handoff commit reaches here again once
+	 * cont_splash_enabled is cleared, and that is the real enable.
+	 */
+	if (sde_encoder_in_cont_splash(drm_enc)) {
+		SDE_DEBUG_ENC(sde_enc, "skip virt_enable, cont splash\n");
+		return;
+	}
+
 	/* register input handler if not already registered */
 	if (sde_enc->input_handler && !sde_enc->input_handler_registered &&
 			!msm_is_mode_seamless_dms(cur_mode) &&
@@ -3631,6 +3653,21 @@ static void sde_encoder_virt_disable(struct drm_encoder *drm_enc)
 
 	sde_enc = to_sde_encoder_virt(drm_enc);
 	SDE_DEBUG_ENC(sde_enc, "\n");
+
+	/*
+	 * A kernel console (CONFIG_VT + fbcon) modesets and then blanks the
+	 * framebuffer before userspace starts the handoff. That reaches here
+	 * while the bootloader scanout is still running. PRE_STOP/STOP drop
+	 * the interface clocks and sde_encoder_virt_reset() clears
+	 * cont_splash_enabled, so the later real enable can no longer tell
+	 * it is the splash handoff and reprograms a panel that is already
+	 * dark. Leave the encoder exactly as the splash setup left it.
+	 */
+	if (sde_encoder_in_cont_splash(drm_enc)) {
+		SDE_DEBUG_ENC(sde_enc,
+			"skipping disable since cont splash is enabled\n");
+		return;
+	}
 
 	priv = drm_enc->dev->dev_private;
 	sde_kms = to_sde_kms(priv->kms);
@@ -5201,6 +5238,17 @@ int sde_encoder_prepare_for_kickoff(struct drm_encoder *drm_enc,
 	SDE_DEBUG_ENC(sde_enc, "\n");
 	SDE_EVT32(DRMID(drm_enc));
 
+	/*
+	 * The bootloader is still scanning out. prepare_for_kickoff votes
+	 * clocks and bandwidth and reprograms DSC, which the splash setup
+	 * already did. The handoff commit runs this for real once
+	 * cont_splash_enabled is cleared.
+	 */
+	if (sde_encoder_in_cont_splash(drm_enc)) {
+		SDE_DEBUG_ENC(sde_enc, "skip prepare_for_kickoff, cont splash\n");
+		return 0;
+	}
+
 #if defined(OPLUS_FEATURE_PXLW_IRIS5)
 	iris_sde_prepare_for_kickoff(sde_enc->num_phys_encs,
 			sde_enc->phys_encs[0]);
@@ -5420,6 +5468,18 @@ void sde_encoder_kickoff(struct drm_encoder *drm_enc, bool is_error)
 	/* create a 'no pipes' commit to release buffers on errors */
 	if (is_error)
 		_sde_encoder_reset_ctl_hw(drm_enc);
+
+	/*
+	 * The bootloader is still scanning out. _sde_encoder_kickoff_phys()
+	 * re-triggers the timing engine and flushes planes that still hold the
+	 * splash frame, so leave the hardware alone until the handoff commit
+	 * clears cont_splash_enabled.
+	 */
+	if (sde_encoder_in_cont_splash(drm_enc)) {
+		SDE_DEBUG_ENC(sde_enc, "skip kickoff, cont splash\n");
+		SDE_ATRACE_END("encoder_kickoff");
+		return;
+	}
 
 #ifdef OPLUS_BUG_STABILITY
 	if(sde_enc->disp_info.intf_type == DRM_MODE_CONNECTOR_DSI) {

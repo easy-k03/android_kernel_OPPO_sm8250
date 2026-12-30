@@ -1439,6 +1439,17 @@ static void sde_encoder_phys_cmd_disable(struct sde_encoder_phys *phys_enc)
 		SDE_ERROR("invalid encoder\n");
 		return;
 	}
+	/*
+	 * Tearing down tearcheck while the bootloader continuous splash is
+	 * still scanning out blanks the panel. Leave it running; the handoff
+	 * happens on the next real enable.
+	 */
+	if (phys_enc->cont_splash_enabled) {
+		SDE_DEBUG_CMDENC(cmd_enc,
+			"skipping disable since cont splash is enabled\n");
+		return;
+	}
+
 	SDE_DEBUG_CMDENC(cmd_enc, "pp %d intf %d state %d\n",
 			phys_enc->hw_pp->idx - PINGPONG_0,
 			phys_enc->hw_intf->idx - INTF_0,

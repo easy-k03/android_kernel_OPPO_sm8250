@@ -3314,6 +3314,24 @@ static void sde_crtc_atomic_begin(struct drm_crtc *crtc,
 	sde_crtc = to_sde_crtc(crtc);
 	dev = crtc->dev;
 
+	/*
+	 * The bootloader is still scanning out through the blend stages this
+	 * function reprograms. clear_all_blendstages() below drops the splash
+	 * layer before userspace has pushed a frame, which is a black screen
+	 * even though the panel rails stay up. The real handoff commit runs
+	 * after cont_splash_enabled is cleared.
+	 */
+	for (i = 0; i < MAX_DSI_DISPLAYS; i++) {
+		splash_display = &sde_kms->splash_data.splash_display[i];
+		if (splash_display->cont_splash_enabled &&
+			splash_display->encoder &&
+			crtc == splash_display->encoder->crtc) {
+			SDE_DEBUG("crtc%d skip atomic_begin, cont splash\n",
+					crtc->base.id);
+			goto end;
+		}
+	}
+
 	if (!sde_crtc->num_mixers) {
 		_sde_crtc_setup_mixers(crtc);
 		_sde_crtc_setup_is_ppsplit(crtc->state);
@@ -3390,6 +3408,8 @@ static void sde_crtc_atomic_flush(struct drm_crtc *crtc,
 	struct msm_drm_thread *event_thread;
 	struct sde_crtc_state *cstate;
 	struct sde_kms *sde_kms;
+	struct sde_splash_display *splash_display;
+	size_t i;
 	int idle_time = 0;
 #ifdef OPLUS_BUG_STABILITY
 	struct dsi_display *display = get_main_display();
@@ -3415,6 +3435,22 @@ static void sde_crtc_atomic_flush(struct drm_crtc *crtc,
 	if (!sde_kms) {
 		SDE_ERROR("invalid kms\n");
 		return;
+	}
+
+	/*
+	 * Same reason as atomic_begin: the bootloader is still scanning out
+	 * through these planes. sde_plane_flush() below would rewrite the live
+	 * layer setup with the fbcon plane, which is not the splash frame.
+	 */
+	for (i = 0; i < MAX_DSI_DISPLAYS; i++) {
+		splash_display = &sde_kms->splash_data.splash_display[i];
+		if (splash_display->cont_splash_enabled &&
+			splash_display->encoder &&
+			crtc == splash_display->encoder->crtc) {
+			SDE_DEBUG("crtc%d skip atomic_flush, cont splash\n",
+					crtc->base.id);
+			return;
+		}
 	}
 
 	SDE_DEBUG("crtc%d\n", crtc->base.id);
@@ -3728,6 +3764,8 @@ void sde_crtc_commit_kickoff(struct drm_crtc *crtc,
 	unsigned long flags;
 	enum sde_crtc_idle_pc_state idle_pc_state;
 	struct sde_encoder_kickoff_params params = { 0 };
+	struct sde_splash_display *splash_display;
+	size_t i;
 
 	if (!crtc) {
 		SDE_ERROR("invalid argument\n");
@@ -3744,6 +3782,23 @@ void sde_crtc_commit_kickoff(struct drm_crtc *crtc,
 
 	priv = sde_kms->dev->dev_private;
 	cstate = to_sde_crtc_state(crtc->state);
+
+	/*
+	 * The bootloader is still scanning out. Everything below this point
+	 * (prepare_for_kickoff, blend setup, vbif clear, the kickoff itself)
+	 * reprograms hardware the splash frame is using. The handoff commit
+	 * runs it once cont_splash_enabled is cleared.
+	 */
+	for (i = 0; i < MAX_DSI_DISPLAYS; i++) {
+		splash_display = &sde_kms->splash_data.splash_display[i];
+		if (splash_display->cont_splash_enabled &&
+			splash_display->encoder &&
+			crtc == splash_display->encoder->crtc) {
+			SDE_DEBUG("crtc%d skip commit_kickoff, cont splash\n",
+					crtc->base.id);
+			return;
+		}
+	}
 
 	/*
 	 * If no mixers has been allocated in sde_crtc_atomic_check(),
@@ -4127,6 +4182,26 @@ static void sde_crtc_disable(struct drm_crtc *crtc)
 	priv = crtc->dev->dev_private;
 
 	SDE_DEBUG("crtc%d\n", crtc->base.id);
+
+	drm_for_each_encoder_mask(encoder, crtc->dev,
+			crtc->state->encoder_mask) {
+		if (sde_encoder_in_cont_splash(encoder)) {
+			in_cont_splash = true;
+			break;
+		}
+	}
+
+	/*
+	 * The bootloader is still scanning out through this crtc. Clearing
+	 * enabled, the mixer assignment and the output fence here makes the
+	 * following enable look like a cold start, so it reprograms the
+	 * interface under a live panel. Only the real handoff (an enable that
+	 * keeps the crtc active) may take it down.
+	 */
+	if (in_cont_splash) {
+		SDE_DEBUG("crtc%d skip disable, cont splash\n", crtc->base.id);
+		return;
+	}
 
 	drm_crtc_vblank_off(crtc);
 
